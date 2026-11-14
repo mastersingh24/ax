@@ -63,7 +63,7 @@ The `/workspace` volume is what survives suspend and resume. Agent Substrate sna
 
 **Stay up after the command exits.** The runner is PID 1, and the container lives as long as it does. If the runner exits when the command does, the metadata server goes with it and `ax ssh` stops working. Log the exit status and keep serving until you are told to stop. The control plane does not currently read the command's exit status back from the container.
 
-**Shut down cleanly on `SIGTERM`.** Stop and suspend both deliver `SIGTERM` to PID 1. Forward it to the command's process group, wait a bounded grace period, then `SIGKILL` whatever is left. Flush anything the agent needs to survive a resume before you exit.
+**Keep running through a draining worker's `SIGTERM`.** Suspend freezes the sandbox without a signal, and delete kills it. The one `SIGTERM` PID 1 gets is from Agent Substrate when the actor's worker is drained, for a node upgrade or scale-down; the worker kills the actor 30 minutes later. If the runner stops the command then, nothing is left running for a suspend to save, so keep the task running and give the actor a chance to be suspended. Stop on `SIGINT`, on a second `SIGTERM`, or when your own grace period ends, short of Substrate's: forward `SIGTERM` to the command's process group, wait a bounded grace period, then `SIGKILL` whatever is left. A runner built on the `runner` package can use `runner.ShutdownContext` for this.
 
 **Serve guest services only when asked.** When `spec.debug` is true, the runner should also serve the [Agent Substrate guest services](https://github.com/agent-substrate/env) over gRPC on port 80, multiplexed with the HTTP endpoints using `h2c`. This is what `ax ssh` connects to. When `spec.debug` is false, leave them off. They allow arbitrary process execution and file access inside the sandbox, and `ax ssh` refuses to connect to a task that has not opted in.
 
@@ -179,5 +179,6 @@ Once the image is built, the fastest end-to-end check is a task with `debug: tru
 - Prepares the workspace exactly once across restarts and resumes, at its path
 - Starts `spec.commands` in the workspace with `AX_METADATA_URL`, `AX_WORKSPACE` and `spec.env`
 - Keeps running after the command exits
-- Forwards `SIGTERM` to the command's process group and exits after a grace period
+- Keeps the task running for 25 minutes after a first `SIGTERM` (`AX_RUNNER_SIGTERM_GRACE`, `0` to stop at once), forgetting it if the sandbox is suspended and resumed in the meantime
+- On `SIGINT`, a second `SIGTERM` or the end of that period, forwards `SIGTERM` to the command's process group and exits after a grace period
 - Serves guest gRPC services on port 80 only when `spec.debug` is true
