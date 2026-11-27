@@ -585,7 +585,7 @@ func setActorStatus(task *v1alpha1.Task, actor *ateapipb.Actor, err error) {
 	case err != nil:
 		slog.Warn("could not read task actor", "atespace", task.GetMetadata().GetAtespace(), "task", task.GetMetadata().GetName(), "error", err)
 		if terminating {
-			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted")
+			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted", readyTime(task, nil))
 			return
 		}
 		if !v1alpha1.IsAXTaskState(st.State) {
@@ -593,14 +593,14 @@ func setActorStatus(task *v1alpha1.Task, actor *ateapipb.Actor, err error) {
 		}
 	case actor == nil:
 		if terminating {
-			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted")
+			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted", readyTime(task, nil))
 			return
 		}
 		// A task is stored only once its actor exists, so a missing actor was
 		// removed outside AX.
 		if !v1alpha1.IsAXTaskState(st.State) {
 			st.State = v1alpha1.TaskState_TASK_STATE_UNSPECIFIED
-			setReady(task, "False", v1alpha1.ReasonActorNotFound, "The task's actor no longer exists on Substrate")
+			setReady(task, "False", v1alpha1.ReasonActorNotFound, "The task's actor no longer exists on Substrate", readyTime(task, nil))
 		}
 	default:
 		st.Actor = actor.GetMetadata().GetName()
@@ -609,7 +609,7 @@ func setActorStatus(task *v1alpha1.Task, actor *ateapipb.Actor, err error) {
 			if !v1alpha1.IsAXTaskState(st.State) {
 				st.State, _ = actorTaskState(actor.GetStatus().GetState())
 			}
-			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted")
+			setReady(task, "False", v1alpha1.ReasonTerminating, "Task is being deleted", readyTime(task, nil))
 			return
 		}
 		if v1alpha1.IsAXTaskState(st.State) {
@@ -618,21 +618,28 @@ func setActorStatus(task *v1alpha1.Task, actor *ateapipb.Actor, err error) {
 		actorState := actor.GetStatus().GetState()
 		taskState, readyReason := actorTaskState(actorState)
 		st.State = taskState
+		at := readyTime(task, actor)
 		switch readyReason {
 		case v1alpha1.ReasonTaskRunning:
-			if conditionTrue(task, v1alpha1.ConditionWorkspaceReady) {
-				setReady(task, "True", v1alpha1.ReasonTaskRunning, "Task is running and its workspace is ready")
+			// Ready also changes when the workspace becomes ready, which can be
+			// after the actor's last write.
+			ws := condition(task, v1alpha1.ConditionWorkspaceReady)
+			if ws.GetUpdateTime().AsTime().After(at.AsTime()) {
+				at = ws.GetUpdateTime()
+			}
+			if ws.GetStatus() == "True" {
+				setReady(task, "True", v1alpha1.ReasonTaskRunning, "Task is running and its workspace is ready", at)
 			} else {
-				setReady(task, "False", v1alpha1.ReasonWorkspaceInitializing, "Waiting for workspace setup to complete")
+				setReady(task, "False", v1alpha1.ReasonWorkspaceInitializing, "Waiting for workspace setup to complete", at)
 			}
 		case v1alpha1.ReasonUnknown:
-			setReady(task, "Unknown", v1alpha1.ReasonUnknown, "Actor is in state "+actorState.String())
+			setReady(task, "Unknown", v1alpha1.ReasonUnknown, "Actor is in state "+actorState.String(), at)
 		default:
 			message := actor.GetStatus().GetCrash().GetMessage()
 			if message == "" {
 				message = "Actor is " + strings.ToLower(strings.TrimPrefix(actorState.String(), "ACTOR_STATE_"))
 			}
-			setReady(task, "False", readyReason, message)
+			setReady(task, "False", readyReason, message, at)
 		}
 	}
 }
@@ -660,27 +667,50 @@ func actorTaskState(state ateapipb.ActorState) (v1alpha1.TaskState, string) {
 	}
 }
 
-// conditionTrue reports whether the task has the given condition with status
-// True.
-func conditionTrue(task *v1alpha1.Task, condType string) bool {
+// condition returns the task's condition of the given type, or nil.
+func condition(task *v1alpha1.Task, condType string) *v1alpha1.Condition {
 	for _, c := range task.GetStatus().GetConditions() {
 		if c.GetType() == condType {
-			return c.GetStatus() == "True"
+			return c
 		}
 	}
-	return false
+	return nil
 }
 
-// setReady sets the task's Ready condition. Its update time changes only when
-// the condition does, so that repeated reads report a stable timestamp.
-func setReady(task *v1alpha1.Task, condStatus, reason, message string) {
+// readyTime returns the time to stamp on a newly derived Ready condition.
+// Ready is not stored for actor-derived states, so it is rebuilt on every read;
+// taking its time from data that only changes when an input changes keeps the
+// timestamp the same across reads of an unchanged task.
+//
+// That is the task's delete time while it is being deleted, otherwise the
+// actor's update time, which Substrate moves on every write. With neither, it
+// falls back to the task's own update or create time rather than the current
+// time, so the timestamp can be coarse but never changes on its own.
+func readyTime(task *v1alpha1.Task, actor *ateapipb.Actor) *timestamppb.Timestamp {
+	meta := task.GetMetadata()
+	for _, t := range []*timestamppb.Timestamp{
+		meta.GetDeleteTime(),
+		actor.GetMetadata().GetUpdateTime(),
+		meta.GetUpdateTime(),
+		meta.GetCreateTime(),
+	} {
+		if t != nil {
+			return t
+		}
+	}
+	return timestamppb.Now()
+}
+
+// setReady sets the task's Ready condition. If the task already has the same
+// Ready condition, its update time is kept; otherwise it is set to at.
+func setReady(task *v1alpha1.Task, condStatus, reason, message string, at *timestamppb.Timestamp) {
 	for _, c := range task.Status.Conditions {
 		if c.GetType() != v1alpha1.ConditionReady {
 			continue
 		}
 		if c.Status != condStatus || c.Reason != reason || c.Message != message {
 			c.Status, c.Reason, c.Message = condStatus, reason, message
-			c.UpdateTime = timestamppb.Now()
+			c.UpdateTime = at
 		}
 		return
 	}
@@ -689,7 +719,7 @@ func setReady(task *v1alpha1.Task, condStatus, reason, message string) {
 		Status:     condStatus,
 		Reason:     reason,
 		Message:    message,
-		UpdateTime: timestamppb.Now(),
+		UpdateTime: at,
 	})
 }
 

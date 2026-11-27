@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Errors makes calls to a Server fail. Each non-nil field is returned by the
@@ -270,6 +271,11 @@ func (s *Server) DeleteActorTemplate(_ context.Context, req *ateapipb.DeleteActo
 	return tmpl, nil
 }
 
+// touch moves the actor's update time, as Substrate does on every write.
+func touch(actor *ateapipb.Actor) {
+	actor.Metadata.UpdateTime = timestamppb.Now()
+}
+
 // CreateActor creates the actor suspended.
 func (s *Server) CreateActor(_ context.Context, req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
 	s.mu.Lock()
@@ -305,6 +311,7 @@ func (s *Server) CreateActor(_ context.Context, req *ateapipb.CreateActorRequest
 		actor.Metadata.Uid = "actor-uid-" + k
 	}
 	actor.Status = &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}
+	touch(actor)
 	s.actors[k] = actor
 	return proto.Clone(actor).(*ateapipb.Actor), nil
 }
@@ -320,6 +327,7 @@ func (s *Server) SuspendActor(_ context.Context, req *ateapipb.SuspendActorReque
 		return nil, err
 	}
 	actor.Status = &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}
+	touch(actor)
 	return &ateapipb.SuspendActorResponse{}, nil
 }
 
@@ -334,6 +342,7 @@ func (s *Server) ResumeActor(_ context.Context, req *ateapipb.ResumeActorRequest
 		return nil, err
 	}
 	actor.Status = &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING}
+	touch(actor)
 	return &ateapipb.ResumeActorResponse{Actor: proto.Clone(actor).(*ateapipb.Actor), Resumed: true}, nil
 }
 
@@ -347,6 +356,7 @@ func (s *Server) RevertActor(_ context.Context, req *ateapipb.RevertActorRequest
 		return nil, err
 	}
 	actor.Status = &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}
+	touch(actor)
 	return &ateapipb.RevertActorResponse{Actor: proto.Clone(actor).(*ateapipb.Actor)}, nil
 }
 

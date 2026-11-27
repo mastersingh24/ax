@@ -18,6 +18,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -125,6 +126,74 @@ func TestSetActorStatus(t *testing.T) {
 			t.Errorf("Ready update time changed on an unchanged read")
 		}
 	})
+}
+
+// TestSetActorStatus_ReadyTimeFromStableSources checks the time stamped on a
+// Ready condition derived from scratch, as on every read: the stored task has
+// no Ready condition, so the time must come from data that is the same on the
+// next read.
+func TestSetActorStatus_ReadyTimeFromStableSources(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *timestamppb.Timestamp { return timestamppb.New(base.Add(d)) }
+	actorAt := func(state ateapipb.ActorState, updated *timestamppb.Timestamp) *ateapipb.Actor {
+		a := testActor("t", state)
+		a.Metadata.UpdateTime = updated
+		return a
+	}
+	// task returns a freshly read stored task, created and last written at base.
+	task := func(conds ...*v1alpha1.Condition) *v1alpha1.Task {
+		task := storedTask("t", v1alpha1.TaskState_TASK_STATE_UNSPECIFIED, conds...)
+		task.Metadata.CreateTime, task.Metadata.UpdateTime = at(0), at(0)
+		return task
+	}
+	deleting := func() *v1alpha1.Task {
+		task := task()
+		task.Metadata.DeleteTime = at(time.Hour)
+		return task
+	}
+
+	tests := []struct {
+		name  string
+		task  func() *v1alpha1.Task
+		actor *ateapipb.Actor
+		err   error
+		want  *timestamppb.Timestamp
+	}{
+		{name: "suspended actor", task: func() *v1alpha1.Task { return task() }, actor: actorAt(ateapipb.ActorState_ACTOR_STATE_SUSPENDED, at(time.Minute)), want: at(time.Minute)},
+		{name: "crashed actor", task: func() *v1alpha1.Task { return task() }, actor: actorAt(ateapipb.ActorState_ACTOR_STATE_CRASHED, at(time.Minute)), want: at(time.Minute)},
+		{
+			name: "running, workspace ready after the actor's last write",
+			task: func() *v1alpha1.Task {
+				return task(&v1alpha1.Condition{Type: "WorkspaceReady", Status: "True", UpdateTime: at(2 * time.Minute)})
+			},
+			actor: actorAt(ateapipb.ActorState_ACTOR_STATE_RUNNING, at(time.Minute)),
+			want:  at(2 * time.Minute),
+		},
+		{
+			name: "running, workspace ready before the actor's last write",
+			task: func() *v1alpha1.Task {
+				return task(&v1alpha1.Condition{Type: "WorkspaceReady", Status: "True", UpdateTime: at(time.Second)})
+			},
+			actor: actorAt(ateapipb.ActorState_ACTOR_STATE_RUNNING, at(time.Minute)),
+			want:  at(time.Minute),
+		},
+		{name: "actor gone", task: func() *v1alpha1.Task { return task() }, want: at(0)},
+		{name: "deleting with an actor", task: deleting, actor: actorAt(ateapipb.ActorState_ACTOR_STATE_RUNNING, at(time.Minute)), want: at(time.Hour)},
+		{name: "deleting, actor gone", task: deleting, want: at(time.Hour)},
+		{name: "deleting, Substrate unavailable", task: deleting, err: errors.New("unavailable"), want: at(time.Hour)},
+		{name: "actor without an update time", task: func() *v1alpha1.Task { return task() }, actor: actorAt(ateapipb.ActorState_ACTOR_STATE_SUSPENDED, nil), want: at(0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i := range 2 {
+				task := tt.task()
+				setActorStatus(task, tt.actor, tt.err)
+				if got := readyCondition(task).GetUpdateTime(); !got.AsTime().Equal(tt.want.AsTime()) {
+					t.Errorf("read %d: Ready update time = %v, want %v", i, got.AsTime(), tt.want.AsTime())
+				}
+			}
+		})
+	}
 }
 
 func TestSetActorStatus_SubstrateErrorLeavesStatusEmpty(t *testing.T) {

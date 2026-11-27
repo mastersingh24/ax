@@ -1281,6 +1281,67 @@ func readyCondition(task *v1alpha1.Task) *v1alpha1.Condition {
 	return nil
 }
 
+// TestServer_ReadyUpdateTimeStableAcrossReads reads an unchanged task through
+// the API several times: Ready is rebuilt on each read, but its update time
+// must not move until the actor or the workspace changes.
+func TestServer_ReadyUpdateTimeStableAcrossReads(t *testing.T) {
+	st := memory.NewStore()
+	sub := substratetest.NewServer(t)
+	srv := server.NewServer(st, newTestTaskManager(sub))
+	ctx := context.Background()
+
+	if _, err := srv.CreateTask(ctx, &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{
+		Metadata: &v1alpha1.ObjectMeta{Name: "ready-time"},
+		Spec:     &v1alpha1.TaskSpec{Profile: &v1alpha1.Profile{Image: "alpine"}},
+	}}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	setActor := func(state ateapipb.ActorState, updated time.Time) {
+		sub.SetActor(&ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: "default", Name: "ready-time", UpdateTime: timestamppb.New(updated)},
+			Status:   &ateapipb.ActorStatus{State: state},
+		})
+	}
+	readyTimes := func() []time.Time {
+		t.Helper()
+		got, err := srv.GetTask(ctx, &v1alpha1.GetTaskRequest{Name: "ready-time"})
+		if err != nil {
+			t.Fatalf("GetTask: %v", err)
+		}
+		list, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default"})
+		if err != nil || len(list.GetTasks()) != 1 {
+			t.Fatalf("ListTasks = %v, %v; want one task", list, err)
+		}
+		return []time.Time{readyCondition(got).GetUpdateTime().AsTime(), readyCondition(list.GetTasks()[0]).GetUpdateTime().AsTime()}
+	}
+	expect := func(when string, want time.Time) {
+		t.Helper()
+		for i := range 2 {
+			for _, got := range readyTimes() {
+				if !got.Equal(want) {
+					t.Errorf("%s, read %d: Ready updateTime = %v, want %v", when, i, got, want)
+				}
+			}
+		}
+	}
+
+	setActor(ateapipb.ActorState_ACTOR_STATE_SUSPENDED, base)
+	expect("suspended", base)
+
+	setActor(ateapipb.ActorState_ACTOR_STATE_RUNNING, base.Add(time.Minute))
+	expect("after the actor resumed", base.Add(time.Minute))
+
+	// A running task's Ready also follows WorkspaceReady, which can change later.
+	wsTime := base.Add(2 * time.Minute)
+	if err := st.UpdateTaskStatus(ctx, "default", "ready-time", &v1alpha1.TaskStatus{Conditions: []*v1alpha1.Condition{
+		{Type: v1alpha1.ConditionWorkspaceReady, Status: "True", UpdateTime: timestamppb.New(wsTime)},
+	}}); err != nil {
+		t.Fatalf("UpdateTaskStatus: %v", err)
+	}
+	expect("after the workspace became ready", wsTime)
+}
+
 func TestServer_ReadsActorStateFromSubstrate(t *testing.T) {
 	st := memory.NewStore()
 	sub := substratetest.NewServer(t)
