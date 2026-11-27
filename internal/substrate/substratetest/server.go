@@ -61,6 +61,7 @@ type Server struct {
 	tags             map[string]*ateapipb.Tag           // by atespace/name
 	errs             Errors
 	onDeleteActor    func()
+	onActorCall      func(ctx context.Context, method string)
 	deleteActorCalls int
 	deleteTagCalls   int
 }
@@ -109,6 +110,25 @@ func (s *Server) SetOnDeleteActor(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onDeleteActor = fn
+}
+
+// SetOnActorCall makes fn run at the start of every SuspendActor and
+// ResumeActor call, with the call's context and the method name ("SuspendActor"
+// or "ResumeActor"). It runs without s.mu held, so it may block.
+func (s *Server) SetOnActorCall(fn func(ctx context.Context, method string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onActorCall = fn
+}
+
+// runOnActorCall runs the SetOnActorCall callback, if any.
+func (s *Server) runOnActorCall(ctx context.Context, method string) {
+	s.mu.Lock()
+	fn := s.onActorCall
+	s.mu.Unlock()
+	if fn != nil {
+		fn(ctx, method)
+	}
 }
 
 // SetActor stores a copy of actor, replacing any actor of the same name, as
@@ -309,7 +329,8 @@ func (s *Server) CreateActor(_ context.Context, req *ateapipb.CreateActorRequest
 	return proto.Clone(actor).(*ateapipb.Actor), nil
 }
 
-func (s *Server) SuspendActor(_ context.Context, req *ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+func (s *Server) SuspendActor(ctx context.Context, req *ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
+	s.runOnActorCall(ctx, "SuspendActor")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.errs.SuspendActor != nil {
@@ -323,7 +344,8 @@ func (s *Server) SuspendActor(_ context.Context, req *ateapipb.SuspendActorReque
 	return &ateapipb.SuspendActorResponse{}, nil
 }
 
-func (s *Server) ResumeActor(_ context.Context, req *ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
+func (s *Server) ResumeActor(ctx context.Context, req *ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
+	s.runOnActorCall(ctx, "ResumeActor")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.errs.ResumeActor != nil {

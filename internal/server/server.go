@@ -237,7 +237,11 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 		task.Status.ResolvedArgv = slices.Clone(task.Spec.Commands)
 	}
 
-	// New tasks start suspended.
+	// New tasks start suspended. From here on the work is not bound to the
+	// caller: a client that gives up must not abort the Substrate calls halfway
+	// or skip storing the task whose actor they created.
+	ctx, cancel := detachedContext(ctx)
+	defer cancel()
 	if err := s.taskManager.Suspend(ctx, task, workspace, gateway); err != nil {
 		slog.Error("provisioning task on substrate failed", "atespace", atespace, "task", taskName, "error", err)
 		s.deleteFailedCreate(ctx, task)
@@ -321,6 +325,8 @@ func (s *Server) SuspendTask(ctx context.Context, req *v1alpha1.SuspendTaskReque
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := detachedContext(ctx)
+	defer cancel()
 	if err := s.taskManager.Suspend(ctx, task, ws, gw); err != nil {
 		return nil, substrateError(err, "suspending task on substrate")
 	}
@@ -357,6 +363,8 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := detachedContext(ctx)
+	defer cancel()
 	if err := s.taskManager.Resume(ctx, task, ws, gw); err != nil {
 		return nil, s.recordFailure(ctx, task, "resuming", err)
 	}
@@ -367,6 +375,20 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
 	// Report the actor as it is now, as GetTask would.
 	s.applyActor(ctx, task)
 	return task, nil
+}
+
+// reconcileTimeout bounds the Substrate calls and status writes of a create,
+// suspend or resume once they no longer follow the caller's context.
+const reconcileTimeout = 5 * time.Minute
+
+// detachedContext returns a context for the Substrate calls of a create,
+// suspend or resume and the store writes that record their outcome. It keeps
+// ctx's values but is not canceled with it: if the client cancels or times
+// out, an actor that Substrate has already resumed must not be left recorded
+// as suspended, nor a resume aborted halfway. reconcileTimeout bounds it
+// instead.
+func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), reconcileTimeout)
 }
 
 // clearStoredTaskState transitions task back to actor-derived status after a

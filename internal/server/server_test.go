@@ -1251,6 +1251,63 @@ func TestServer_SuspendTask_SuccessUpdatesStoredState(t *testing.T) {
 	assertNoActorState(t, stored)
 }
 
+// TestServer_ClientCancelDoesNotAbortReconcile cancels the caller's context
+// while Substrate is resuming or suspending the actor, as a client that times
+// out or disconnects does. The call on Substrate must still complete and its
+// outcome be stored and returned (#452).
+func TestServer_ClientCancelDoesNotAbortReconcile(t *testing.T) {
+	st := memory.NewStore()
+	sub := substratetest.NewServer(t)
+	srv := server.NewServer(st, newTestTaskManager(sub))
+
+	if _, err := srv.CreateTask(context.Background(), &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{
+		Metadata: &v1alpha1.ObjectMeta{Name: "canceled"},
+		Spec:     &v1alpha1.TaskSpec{Profile: &v1alpha1.Profile{Image: "alpine"}},
+	}}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// cancelDuring returns a context that is canceled once Substrate has
+	// received method, and waits until the cancellation would have reached
+	// Substrate.
+	cancelDuring := func(method string) context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		sub.SetOnActorCall(func(callCtx context.Context, m string) {
+			if m != method {
+				return
+			}
+			cancel()
+			select {
+			case <-callCtx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+		return ctx
+	}
+
+	got, err := srv.ResumeTask(cancelDuring("ResumeActor"), &v1alpha1.ResumeTaskRequest{Name: "canceled"})
+	if err != nil {
+		t.Fatalf("ResumeTask with the client gone: %v", err)
+	}
+	if got.GetStatus().GetState() != v1alpha1.TaskState_TASK_STATE_RUNNING {
+		t.Errorf("ResumeTask state = %v, want RUNNING", got.GetStatus().GetState())
+	}
+	stored, err := st.GetTask(context.Background(), "default", "canceled")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	assertNoActorState(t, stored)
+
+	got, err = srv.SuspendTask(cancelDuring("SuspendActor"), &v1alpha1.SuspendTaskRequest{Name: "canceled"})
+	if err != nil {
+		t.Fatalf("SuspendTask with the client gone: %v", err)
+	}
+	if got.GetStatus().GetState() != v1alpha1.TaskState_TASK_STATE_SUSPENDED {
+		t.Errorf("SuspendTask state = %v, want SUSPENDED", got.GetStatus().GetState())
+	}
+}
+
 // assertNoActorState checks that a stored task holds none of the status that
 // belongs to its actor on Substrate.
 func assertNoActorState(t *testing.T, stored *v1alpha1.Task) {
