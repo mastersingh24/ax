@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/ax/internal/resources"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -125,15 +126,36 @@ func validateProfile(field string, p *v1alpha1.Profile) error {
 		if p.GetImage() != "" || p.GetResources() != nil {
 			return fmt.Errorf("%s.ateTemplate: cannot be combined with image or resources", field)
 		}
+		if p.GetSnapshotFidelity() != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED {
+			return fmt.Errorf("%s.snapshotFidelity: cannot be combined with ateTemplate, whose snapshotConfig.preferredFidelity applies", field)
+		}
 		return nil
 	}
 	if err := validateResources(field+".resources", p.GetResources()); err != nil {
 		return err
 	}
-	if p.GetImage() == "" && p.GetResources() != nil {
+	if err := validateSnapshotFidelity(field+".snapshotFidelity", p.GetSnapshotFidelity()); err != nil {
+		return err
+	}
+	if p.GetImage() == "" && (p.GetResources() != nil || p.GetSnapshotFidelity() != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED) {
 		return fmt.Errorf("%s: image or ateTemplate.name is required", field)
 	}
 	return nil
+}
+
+// validateSnapshotFidelity reports whether f is a snapshot fidelity an
+// AX-managed ActorTemplate can request. Unset means the default, ROOTFS.
+// protojson accepts any number for an enum, so values Substrate does not
+// define are rejected here rather than when the template is created.
+func validateSnapshotFidelity(field string, f ateapipb.SnapshotFidelity) error {
+	switch f {
+	case ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
+		ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+		ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
+		return nil
+	}
+	return fmt.Errorf("%s: unsupported value %d: must be SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS or SNAPSHOT_FIDELITY_MEMORY", field, int32(f))
 }
 
 // ProfileNamesImage reports whether p names the container image to run, either

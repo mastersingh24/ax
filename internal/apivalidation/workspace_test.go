@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/ax/internal/apivalidation"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -303,6 +304,23 @@ func TestValidateWorkspace_Errors(t *testing.T) {
 				},
 			},
 			wantErr: "cannot be combined with image or resources",
+		},
+		{
+			name: "ateTemplate.name_combined_with_snapshotFidelity",
+			spec: &v1alpha1.WorkspaceSpec{
+				Profile: &v1alpha1.Profile{
+					AteTemplate:      &v1alpha1.ObjectRef{Name: "base-template"},
+					SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+				},
+			},
+			wantErr: "spec.profile.snapshotFidelity: cannot be combined with ateTemplate",
+		},
+		{
+			name: "unsupported_snapshotFidelity",
+			spec: &v1alpha1.WorkspaceSpec{
+				Profile: &v1alpha1.Profile{Image: "us-docker.pkg.dev/p/img@sha256:abc", SnapshotFidelity: 9},
+			},
+			wantErr: "spec.profile.snapshotFidelity: unsupported value 9",
 		},
 		{
 			name: "invalid_setup_gateway",

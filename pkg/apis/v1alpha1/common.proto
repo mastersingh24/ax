@@ -16,6 +16,9 @@ syntax = "proto3";
 
 package ax.v1alpha1;
 
+// Agent Substrate's Control API (go.ate.dev/substrate). Run `make generate`
+// once so that buf can find it.
+import "api/ateapi/v1/ateapi.proto";
 import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/google/ax/pkg/apis/v1alpha1";
@@ -63,7 +66,7 @@ message Condition {
 // ActorTemplate (ax-<sha256[:16]>) within an atespace. AX-managed templates
 // synthesized from a Profile default to ROOTFS snapshot fidelity
 // (SNAPSHOT_FIDELITY_ROOTFS) so root filesystem changes made during workspace
-// setup persist across snapshots.
+// setup persist across snapshots; snapshot_fidelity selects another level.
 message Profile {
   // Container image (Substrate requires @sha256 digest pinning on templates).
   string image = 1;
@@ -78,6 +81,17 @@ message Profile {
   // mount at /run/ate/egress-trust-bundle/trust-bundle.pem when outbound HTTPS
   // traverses a Gateway).
   ObjectRef ate_template = 3;
+  // What a snapshot of the sandbox holds, and so what survives a suspend:
+  // SNAPSHOT_FIDELITY_VOLUMES (the /workspace volume),
+  // SNAPSHOT_FIDELITY_ROOTFS (the volume plus root filesystem changes), or
+  // SNAPSHOT_FIDELITY_MEMORY (the volume, root filesystem and running
+  // processes). Defaults to SNAPSHOT_FIDELITY_ROOTFS. Copied onto the
+  // AX-managed ActorTemplate's snapshotConfig.preferredFidelity, which
+  // Substrate treats as a best-effort ceiling; mutually exclusive with
+  // ate_template, whose template sets its own.
+  //
+  // +k8s:opaqueType # a Substrate type, validated by hand
+  substrate.ateapi.v1.SnapshotFidelity snapshot_fidelity = 4;
 }
 
 // ObjectRef names another resource, optionally in a different atespace.

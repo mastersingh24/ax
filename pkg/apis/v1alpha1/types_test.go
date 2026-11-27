@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -48,6 +49,7 @@ func fullTask() *v1alpha1.Task {
 				Resources: &v1alpha1.ResourcesSpec{
 					Limits: &v1alpha1.ResourceList{Cpu: "500m", Memory: "1Gi"},
 				},
+				SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 			},
 			Commands:  []string{"sh", "-c", "true"},
 			Env:       []*v1alpha1.EnvVar{{Name: "A", Value: "1"}},
@@ -106,6 +108,7 @@ func TestTask_YAMLFieldNames(t *testing.T) {
 		"actorUid: actor-uid-1",
 		"ateTemplate:",
 		"resolvedArgv:",
+		"snapshotFidelity: SNAPSHOT_FIDELITY_MEMORY",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("yaml missing %s:\n%s", want, out)
@@ -175,6 +178,50 @@ func TestTask_YAMLOutputShape(t *testing.T) {
 	// Unset fields are omitted rather than rendered as null.
 	if strings.Contains(s, "null") {
 		t.Errorf("expected no null values:\n%s", s)
+	}
+}
+
+// spec.profile.snapshotFidelity takes Substrate's SnapshotFidelity value names,
+// and is omitted from the output when unset.
+func TestProfile_SnapshotFidelity_YAML(t *testing.T) {
+	for name, want := range map[string]ateapipb.SnapshotFidelity{
+		"SNAPSHOT_FIDELITY_VOLUMES": ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+		"SNAPSHOT_FIDELITY_ROOTFS":  ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		"SNAPSHOT_FIDELITY_MEMORY":  ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "kind: Task\nspec:\n  profile:\n    image: img@sha256:abc\n    snapshotFidelity: " + name + "\n"
+			var task v1alpha1.Task
+			if err := yaml.Unmarshal([]byte(src), &task); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := task.GetSpec().GetProfile().GetSnapshotFidelity(); got != want {
+				t.Fatalf("snapshotFidelity = %v, want %v", got, want)
+			}
+			out, err := yaml.Marshal(&task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(out), "snapshotFidelity: "+name+"\n") {
+				t.Errorf("yaml output lacks snapshotFidelity %s:\n%s", name, out)
+			}
+			var again v1alpha1.Task
+			if err := yaml.Unmarshal(out, &again); err != nil || !proto.Equal(&task, &again) {
+				t.Errorf("yaml round trip changed the task (err %v):\n%s", err, out)
+			}
+		})
+	}
+
+	var task v1alpha1.Task
+	if err := yaml.Unmarshal([]byte("kind: Task\nspec:\n  profile:\n    snapshotFidelity: MEMORY\n"), &task); err == nil {
+		t.Error("unmarshal of snapshotFidelity: MEMORY succeeded, want an error for the unknown value name")
+	}
+	out, err := yaml.Marshal(&v1alpha1.Task{Spec: &v1alpha1.TaskSpec{Profile: &v1alpha1.Profile{Image: "img@sha256:abc"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "snapshotFidelity") {
+		t.Errorf("yaml output of a profile without snapshotFidelity names it:\n%s", out)
 	}
 }
 

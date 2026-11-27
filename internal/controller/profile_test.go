@@ -238,6 +238,58 @@ func TestResolveProfileTemplate_MountsRunnerVolume(t *testing.T) {
 	}
 }
 
+// snapshotFidelity sets the AX-managed template's preferred fidelity, ROOTFS
+// when it is unset, and each fidelity gets its own template.
+func TestResolveProfileTemplate_SnapshotFidelity(t *testing.T) {
+	tests := []struct {
+		name     string
+		fidelity ateapipb.SnapshotFidelity
+		want     ateapipb.SnapshotFidelity
+	}{
+		{name: "unset", want: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+		{name: "volumes", fidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, want: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES},
+		{name: "rootfs", fidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS, want: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+		{name: "memory", fidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, want: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+	}
+	names := map[ateapipb.SnapshotFidelity]string{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &v1alpha1.Profile{Image: "img@sha256:abc", SnapshotFidelity: tt.fidelity}
+			_, name, tmpl, err := controller.ResolveProfileTemplate("default", p, "runner@sha256:r1")
+			if err != nil {
+				t.Fatalf("ResolveProfileTemplate: %v", err)
+			}
+			if got := tmpl.GetSnapshotConfig().GetPreferredFidelity(); got != tt.want {
+				t.Errorf("preferredFidelity = %v, want %v", got, tt.want)
+			}
+			// Unset and ROOTFS are the same template; other fidelities are not.
+			for f, other := range names {
+				if (f == tt.want) != (other == name) {
+					t.Errorf("template name %q for %v, %q for %v: want equal names exactly when the fidelities match", name, tt.want, other, f)
+				}
+			}
+			names[tt.want] = name
+		})
+	}
+}
+
+func TestEffectiveProfile_SnapshotFidelity(t *testing.T) {
+	ws := &v1alpha1.Profile{Image: "ws/image@sha256:aaa"}
+	memory := &v1alpha1.Profile{Image: "ws/image@sha256:aaa", SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY}
+	if got := controller.EffectiveProfile(ws, memory).GetSnapshotFidelity(); got != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		t.Errorf("EffectiveProfile(ws, task with MEMORY).snapshotFidelity = %v, want MEMORY", got)
+	}
+	if got := controller.EffectiveProfile(memory, nil).GetSnapshotFidelity(); got != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+		t.Errorf("EffectiveProfile(ws with MEMORY, nil).snapshotFidelity = %v, want MEMORY", got)
+	}
+	// A task profile that sets only snapshotFidelity is not empty: it is used
+	// as-is, without the workspace's image, and validation rejects it at apply.
+	onlyFidelity := &v1alpha1.Profile{SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES}
+	if got := controller.EffectiveProfile(ws, onlyFidelity).GetImage(); got != "" {
+		t.Errorf("EffectiveProfile(ws, fidelity only).image = %q, want empty", got)
+	}
+}
+
 // hasImageVolume reports whether vols has an image volume of ref, or of any
 // image when ref is empty.
 func hasImageVolume(vols []*ateapipb.Volume, ref string) bool {

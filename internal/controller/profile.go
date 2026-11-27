@@ -35,13 +35,13 @@ import (
 // Workspace.spec.profile exists to pre-warm a default workspace snapshot for
 // fast warm task startup; it does not constrain or bleed fields into an
 // explicit Task.spec.profile:
-//   - When taskProfile is non-empty (sets image, ateTemplate.name, or any
-//     CPU/memory limit), EffectiveProfile returns a copy of taskProfile as-is
-//     and ignores workspaceProfile completely. Omitted fields within
-//     taskProfile fall back to server/Substrate defaults, never to
-//     workspaceProfile. If the resulting profile differs from workspaceProfile,
-//     the task simply misses the pre-warmed snapshot and cold-boots workspace
-//     setup in its own sandbox profile.
+//   - When taskProfile is non-empty (sets image, ateTemplate.name, any
+//     CPU/memory limit, or snapshotFidelity), EffectiveProfile returns a copy
+//     of taskProfile as-is and ignores workspaceProfile completely. Omitted
+//     fields within taskProfile fall back to server/Substrate defaults, never
+//     to workspaceProfile. If the resulting profile differs from
+//     workspaceProfile, the task simply misses the pre-warmed snapshot and
+//     cold-boots workspace setup in its own sandbox profile.
 //   - When taskProfile is nil or empty, EffectiveProfile falls back to a copy
 //     of workspaceProfile (if non-empty) so the task runs on the Workspace's
 //     pre-warmed profile, or returns an empty Profile when both are empty.
@@ -59,19 +59,21 @@ func isProfileEmpty(p *v1alpha1.Profile) bool {
 	return p.GetAteTemplate().GetName() == "" &&
 		p.GetImage() == "" &&
 		p.GetResources().GetLimits().GetCpu() == "" &&
-		p.GetResources().GetLimits().GetMemory() == ""
+		p.GetResources().GetLimits().GetMemory() == "" &&
+		p.GetSnapshotFidelity() == ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED
 }
 
 // DefaultProfileSnapshotFidelity is the Substrate snapshot fidelity configured
-// on AX-managed Profile ActorTemplates so rootfs package installs from
-// workspace setup commands survive snapshots.
+// on AX-managed Profile ActorTemplates whose Profile omits snapshotFidelity, so
+// rootfs package installs from workspace setup commands survive snapshots.
 const DefaultProfileSnapshotFidelity = ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
 
 type profile struct {
 	image         string
 	cpuMillicores int64
 	memoryBytes   int64
-	// Defaults to DefaultProfileSnapshotFidelity (SNAPSHOT_FIDELITY_ROOTFS).
+	// The Profile's snapshotFidelity, defaulting to
+	// DefaultProfileSnapshotFidelity (SNAPSHOT_FIDELITY_ROOTFS).
 	snapshotFidelity ateapipb.SnapshotFidelity
 }
 
@@ -100,9 +102,10 @@ func (p profile) templateName(runnerImage string) string {
 // rather than creating an AX-managed template.
 //
 // Otherwise, omitted resource limits fall back to Substrate's default CPU/memory
-// limits, SnapshotConfig.PreferredFidelity defaults to SNAPSHOT_FIDELITY_ROOTFS,
-// and the content-addressed template ("ax-<16-char-sha256>", hashed over the
-// profile and runner volume image) is returned ready for EnsureActorTemplate.
+// limits, SnapshotConfig.PreferredFidelity is p's snapshotFidelity or
+// DefaultProfileSnapshotFidelity when it is unset, and the content-addressed
+// template ("ax-<16-char-sha256>", hashed over the profile and runner volume
+// image) is returned ready for EnsureActorTemplate.
 // A non-empty runnerImage is mounted read-only into the template's container,
 // which then runs the runner from it (see substrate.MountRunnerVolume).
 func ResolveProfileTemplate(atespace string, p *v1alpha1.Profile, runnerImage string) (string, string, *ateapipb.ActorTemplate, error) {
@@ -136,11 +139,16 @@ func ResolveProfileTemplate(atespace string, p *v1alpha1.Profile, runnerImage st
 		memoryBytes = parsed
 	}
 
+	snapshotFidelity := DefaultProfileSnapshotFidelity
+	if f := p.GetSnapshotFidelity(); f != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED {
+		snapshotFidelity = f
+	}
+
 	resolved := profile{
 		image:            image,
 		cpuMillicores:    cpuMillicores,
 		memoryBytes:      memoryBytes,
-		snapshotFidelity: DefaultProfileSnapshotFidelity,
+		snapshotFidelity: snapshotFidelity,
 	}
 	name := resolved.templateName(runnerImage)
 

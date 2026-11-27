@@ -17,9 +17,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 )
 
 func printWorkspaceRow(w io.Writer, ws *v1alpha1.Workspace) {
@@ -77,6 +79,9 @@ func describeWorkspaceProfile(out io.Writer, prof *v1alpha1.Profile) {
 		} else {
 			fmt.Fprintf(out, "ATE Template: %s\n", ate.GetName())
 		}
+	}
+	if f := prof.GetSnapshotFidelity(); f != ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED {
+		fmt.Fprintf(out, "Snapshot:     %s\n", strings.TrimPrefix(f.String(), "SNAPSHOT_FIDELITY_"))
 	}
 }
 

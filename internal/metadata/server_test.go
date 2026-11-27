@@ -320,9 +320,30 @@ func TestMetadataServer_Pushes(t *testing.T) {
 		t.Fatalf("other setup push: got %d, want 409", code)
 	}
 
+	readyz := func() int {
+		t.Helper()
+		resp, err := http.Get(base + "/readyz?check=workspace")
+		if err != nil {
+			t.Fatalf("readyz: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// The runner marks a finished setup ready. A task pushed afterwards, as
+	// to an actor restored from a MEMORY snapshot of the setup actor, is not
+	// ready until the runner has started its command.
+	srv.SetWorkspaceReady(true)
+	srv.SetWorkspaceCheckReady(true)
+	if code := readyz(); code != http.StatusOK {
+		t.Fatalf("readyz?check=workspace after setup = %d, want 200", code)
+	}
+
 	taskYAML := "metadata: {atespace: default, name: t1, uid: u1}\nspec: {futureField: 1}\n---\n" + wsYAML
 	if code := post(v1alpha1.RunnerTaskPath, taskYAML); code != http.StatusAccepted {
 		t.Fatalf("task push: got %d, want 202", code)
+	}
+	if code := readyz(); code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz?check=workspace after task push = %d, want 503", code)
 	}
 	if p := recv(); p.Task.GetMetadata().GetName() != "t1" || p.Workspace.GetMetadata().GetName() != "ws1" {
 		t.Fatalf("task push delivered %+v", p)

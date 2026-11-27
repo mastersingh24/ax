@@ -19,6 +19,10 @@ Port 80 speaks HTTP/1.1 and `h2c`. Agent Substrate and the AX server use it to c
 | `/healthz` | `GET` | `text/plain` | Liveness. Always `200 OK`. |
 | `/readyz` | `GET` | `text/plain` | Readiness. `503` while the workspace is initializing, `200` once clones, MCP config, and skills are in place. |
 
+## Suspend and resume
+
+What a suspend keeps depends on the task's `spec.profile.snapshotFidelity`; see [What survives a suspend](manifests.md#what-survives-a-suspend). With the default, `SNAPSHOT_FIDELITY_ROOTFS`, or with `SNAPSHOT_FIDELITY_VOLUMES`, a resume starts the container again: the runner boots as PID 1, skips the workspace setup that already ran, and starts `spec.commands` again. With `SNAPSHOT_FIDELITY_MEMORY`, the runner and the command carry on where they were suspended, and the task that the server pushes on every resume is one the runner already holds.
+
 ## Metadata server
 
 Your agent can introspect its own configuration without any SDK. The metadata endpoints listen on loopback only, at the address in `AX_METADATA_URL`, so they're reachable from inside the task and nowhere else:

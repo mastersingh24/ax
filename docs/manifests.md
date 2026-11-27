@@ -25,7 +25,8 @@ spec:
       limits:
         cpu: "2"
         memory: "4Gi"
-    # Or use an existing Substrate ActorTemplate directly (mutually exclusive with image and resources):
+    snapshotFidelity: SNAPSHOT_FIDELITY_ROOTFS   # optional; this is the default. See "What survives a suspend"
+    # Or use an existing Substrate ActorTemplate directly (mutually exclusive with image, resources and snapshotFidelity):
     # ateTemplate:
     #   name: "base-tmpl"
     #   atespace: "shared"   # optional; defaults to the task's atespace
@@ -56,6 +57,22 @@ ax resume task task123
 
 `ax resume` waits for the sandbox and workspace to report `Ready=True`, which is also required before connecting with `ax ssh`. Run `ax suspend task task123` to checkpoint the sandbox and pause it again.
 
+### What survives a suspend
+
+`ax suspend` snapshots the task's sandbox and `ax resume` restores it. `spec.profile.snapshotFidelity` chooses what the snapshot holds, using Agent Substrate's snapshot fidelity levels. Each level includes the ones above it in this table:
+
+| `snapshotFidelity` | Files under `/workspace` | Other files (root filesystem) | Memory and running processes |
+|---|---|---|---|
+| `SNAPSHOT_FIDELITY_VOLUMES` | Kept | Lost | Lost |
+| `SNAPSHOT_FIDELITY_ROOTFS` (default) | Kept | Kept | Lost |
+| `SNAPSHOT_FIDELITY_MEMORY` | Kept | Kept | Kept |
+
+With `VOLUMES` or `ROOTFS`, a resume boots the container again. The runner starts `spec.commands` from the beginning, and whatever was running at suspend time, such as an agent's tool call, is gone. Workspace setup does not run again, because the runner records it in the workspace. With `VOLUMES` the root filesystem also starts again from the image, so packages that `spec.setup.commands` installed outside `/workspace` are gone. A workspace bound at another `spec.workspace.path` is on the root filesystem too, so with `VOLUMES` it is lost and set up again on every resume.
+
+With `MEMORY`, the task carries on where it was suspended, including its running command. Memory snapshots are larger, so suspend and resume take longer. Agent Substrate treats the fidelity as a ceiling rather than a guarantee: it may capture or restore less, for example restoring a `MEMORY` snapshot as `ROOTFS` when no worker that can restore its memory has room. Keep the state the agent needs in `/workspace`, and let the command cope with being started again.
+
+`snapshotFidelity` is set on the `ActorTemplate` AX creates for the profile, so it is fixed when the task is created, and a profile with a different fidelity is a different profile (see [Compute profile and image references](#compute-profile-and-image-references)). It cannot be combined with `ateTemplate.name`: a user-supplied template's own `snapshotConfig.preferredFidelity` applies. A task that omits `spec.profile` gets the fidelity of its Workspace's `spec.profile`.
+
 ### Actor identity
 
 `status.actorUid` is the current actor's Substrate UID, also recorded as
@@ -67,12 +84,12 @@ cannot be reached; `describe` shows `<none>` in those cases.
 
 ### Compute profile and image references
 
-`spec.profile` configures the task's sandbox compute environment (`image` and `resources.limits`, or a mutually exclusive `ateTemplate.name` referencing an existing `ActorTemplate`, in the task's atespace unless `ateTemplate.atespace` names another).
+`spec.profile` configures the task's sandbox compute environment (`image`, `resources.limits` and `snapshotFidelity`, or a mutually exclusive `ateTemplate.name` referencing an existing `ActorTemplate`, in the task's atespace unless `ateTemplate.atespace` names another).
 
 A Task runs the image named by its `spec.profile.image` or `spec.profile.ateTemplate.name`; there is no server-wide default image. When a task binds a `Workspace`, profile selection operates on the **whole `Profile`** rather than merging individual fields:
 
 - **Omitted `Task.spec.profile` (warm path):** the task uses `Workspace.spec.profile` and starts directly from the Workspace's pre-warmed snapshot. ax-server rejects a Task that omits `spec.profile` unless it binds a Workspace whose `spec.profile` sets `image` or `ateTemplate.name`.
-- **Explicit `Task.spec.profile` (independent override / cold-boot on mismatch):** it must set `image` or `ateTemplate.name` and is used **as-is**; `Workspace.spec.profile` never constrains or leaks fields into it. Unset `resources.limits` default to `1` CPU (`1000m`) and `512Mi` memory, never to `Workspace.spec.profile`. If the profile differs from `Workspace.spec.profile`, the task misses the pre-warmed snapshot and cold-boots to run workspace setup in its own sandbox first.
+- **Explicit `Task.spec.profile` (independent override / cold-boot on mismatch):** it must set `image` or `ateTemplate.name` and is used **as-is**; `Workspace.spec.profile` never constrains or leaks fields into it. Unset `resources.limits` default to `1` CPU (`1000m`) and `512Mi` memory, and an unset `snapshotFidelity` to `SNAPSHOT_FIDELITY_ROOTFS`, never to `Workspace.spec.profile`. If the profile differs from `Workspace.spec.profile`, the task misses the pre-warmed snapshot and cold-boots to run workspace setup in its own sandbox first.
 
 Substrate requires `spec.profile.image` (and a Workspace's `spec.profile.image`) to be pinned by digest, e.g. `ghcr.io/my-org/my-agent-image@sha256:...`. A tag-only reference such as `my-agent:v1` is rejected when the ActorTemplate is created, because a tag can move and would silently invalidate the actor's snapshots. If that happens `ax apply` fails with the Substrate error and the task is not created. Resolve a tag to its digest with `docker buildx imagetools inspect <image:tag>` or `crane digest <image:tag>`.
 
@@ -134,7 +151,7 @@ spec:
       limits:
         cpu: "2"
         memory: "4Gi"
-    # Or use an existing Substrate ActorTemplate directly (mutually exclusive with image and resources):
+    # Or use an existing Substrate ActorTemplate directly (mutually exclusive with image, resources and snapshotFidelity):
     # ateTemplate:
     #   name: "base-tmpl"
     #   atespace: "shared"   # optional; defaults to the workspace's atespace
@@ -178,7 +195,7 @@ spec:
 
 ### Workspace fields
 
-- **`spec.profile`** defines the compute profile pre-warmed upon Workspace creation for fast warm task startup (`image` and `resources.limits`, which synthesize an AX-managed `ActorTemplate` defaulting to `ROOTFS` snapshot fidelity, or a mutually exclusive `ateTemplate.name` referencing an existing `ActorTemplate`, in the workspace's atespace unless `ateTemplate.atespace` names another). It must set `image` or `ateTemplate.name`, and a Workspace with setup steps must set it, because setup runs in a sandbox started from it. Tasks that bind this Workspace and omit `Task.spec.profile` use `Workspace.spec.profile` as their default profile and start warm from the snapshot; tasks that set their own `Task.spec.profile` use it as-is without field-merging from `Workspace.spec.profile` (cold-booting workspace setup when the profiles differ). Because `ateTemplate.name` is used directly without `BuildActorTemplate`, a user-supplied template must provide the [sandbox contract](sandbox.md) itself (`ax-runner` entrypoint, HTTP `/readyz` wakeup probe on port 80, durable `/workspace` volume, and the `egress-trust-bundle` `SystemInfo` mount at `/run/ate/egress-trust-bundle/trust-bundle.pem` for Gateway HTTPS).
+- **`spec.profile`** defines the compute profile pre-warmed upon Workspace creation for fast warm task startup (`image` and `resources.limits`, which synthesize an AX-managed `ActorTemplate` with `ROOTFS` snapshot fidelity unless `snapshotFidelity` names another (see [What survives a suspend](#what-survives-a-suspend)), or a mutually exclusive `ateTemplate.name` referencing an existing `ActorTemplate`, in the workspace's atespace unless `ateTemplate.atespace` names another). It must set `image` or `ateTemplate.name`, and a Workspace with setup steps must set it, because setup runs in a sandbox started from it. Tasks that bind this Workspace and omit `Task.spec.profile` use `Workspace.spec.profile` as their default profile and start warm from the snapshot; tasks that set their own `Task.spec.profile` use it as-is without field-merging from `Workspace.spec.profile` (cold-booting workspace setup when the profiles differ). Because `ateTemplate.name` is used directly without `BuildActorTemplate`, a user-supplied template must provide the [sandbox contract](sandbox.md) itself (`ax-runner` entrypoint, HTTP `/readyz` wakeup probe on port 80, durable `/workspace` volume, and the `egress-trust-bundle` `SystemInfo` mount at `/run/ate/egress-trust-bundle/trust-bundle.pem` for Gateway HTTPS).
 - **`spec.setup`** groups deterministic environment preparation steps executed once when initializing the workspace volume:
   - `git`: HTTPS repositories cloned under the workspace directory (`dir` must stay within the workspace root; `ref` accepts a branch, tag, or commit SHA and defaults to `"main"`; `depth` optionally configures `--depth`).
   - `files`: inline files written under the workspace directory (relative paths that traverse outside the workspace root are rejected).
@@ -194,6 +211,8 @@ A Workspace with a `spec.profile` or any `spec.setup` step is pre-warmed when it
 1. `ax-server` starts a temporary setup actor from the workspace's profile.
 2. The actor runs `spec.setup` in `/workspace`.
 3. `ax-server` suspends the actor, tags its snapshot, and deletes the actor.
+
+The snapshot holds what the profile's `snapshotFidelity` keeps (see [What survives a suspend](#what-survives-a-suspend)). With `SNAPSHOT_FIDELITY_VOLUMES`, tasks start with the prepared `/workspace` but without the root filesystem changes setup made, such as installed packages.
 
 `ax describe workspace <name>` shows the result: `Phase` is `Ready`, and the `SnapshotReady` condition names the snapshot tag. A task that binds the Workspace at the default path (`/workspace`) is created from that tag, so `spec.setup` does not run again; `ax describe task <name>` shows `Workspace seeded from snapshot tag <tag>` on its `WorkspaceReady` condition. A task that mounts the Workspace at another `spec.workspace.path` skips the snapshot and runs setup in its own sandbox.
 

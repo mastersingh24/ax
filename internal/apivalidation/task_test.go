@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/ax/internal/apivalidation"
 	"github.com/google/ax/pkg/apis/v1alpha1"
+	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/protobuf/types/known/structpb"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -135,6 +136,49 @@ func TestValidateTask(t *testing.T) {
 				},
 			},
 			wantErr: "cannot be combined with image or resources",
+		},
+		{
+			name: "profile snapshotFidelity volumes",
+			spec: &v1alpha1.TaskSpec{
+				Profile: &v1alpha1.Profile{Image: "us-docker.pkg.dev/p/img@sha256:abc", SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES},
+			},
+		},
+		{
+			name: "profile snapshotFidelity rootfs",
+			spec: &v1alpha1.TaskSpec{
+				Profile: &v1alpha1.Profile{Image: "us-docker.pkg.dev/p/img@sha256:abc", SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+			},
+		},
+		{
+			name: "profile snapshotFidelity memory",
+			spec: &v1alpha1.TaskSpec{
+				Profile: &v1alpha1.Profile{Image: "us-docker.pkg.dev/p/img@sha256:abc", SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+			},
+		},
+		{
+			name: "profile snapshotFidelity out of range",
+			spec: &v1alpha1.TaskSpec{
+				Profile: &v1alpha1.Profile{Image: "us-docker.pkg.dev/p/img@sha256:abc", SnapshotFidelity: 4},
+			},
+			wantErr: "spec.profile.snapshotFidelity: unsupported value 4",
+		},
+		{
+			name: "profile snapshotFidelity without image",
+			spec: &v1alpha1.TaskSpec{
+				Profile:   &v1alpha1.Profile{SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+				Workspace: &v1alpha1.WorkspaceRef{Name: "a"},
+			},
+			wantErr: "spec.profile: image or ateTemplate.name is required",
+		},
+		{
+			name: "profile ateTemplate.name combined with snapshotFidelity",
+			spec: &v1alpha1.TaskSpec{
+				Profile: &v1alpha1.Profile{
+					AteTemplate:      &v1alpha1.ObjectRef{Name: "base-template"},
+					SnapshotFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+				},
+			},
+			wantErr: "spec.profile.snapshotFidelity: cannot be combined with ateTemplate",
 		},
 		{
 			name:    "nameless binding",

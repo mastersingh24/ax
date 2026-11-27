@@ -387,6 +387,10 @@ func (s *Server) handleTaskPush(w http.ResponseWriter, r *http.Request) {
 	case s.pushedTask != nil:
 		http.Error(w, "runner is running another task", http.StatusConflict)
 	default:
+		// A task actor restored from a MEMORY snapshot of a setup actor
+		// still reports that setup as ready; report the task's workspace
+		// not ready until the runner has started its command.
+		s.workspaceCheckReady = false
 		s.pushedTask = &task
 		s.pushes <- push
 		w.WriteHeader(http.StatusAccepted)
