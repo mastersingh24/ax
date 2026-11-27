@@ -180,7 +180,21 @@ func TestCheckIdle_SuspendsIdleTask(t *testing.T) {
 	if len(h.mock.suspendedActors) != 1 || h.mock.suspendedActors[0] != "idler" {
 		t.Errorf("suspended actors = %v, want [idler]", h.mock.suspendedActors)
 	}
+	assertSynchronousSuspends(t, h.mock.suspendModes)
 	assertCondition(t, got, controller.ConditionAutoSuspended, "True", controller.ReasonIdleSuspended)
+}
+
+// assertSynchronousSuspends checks that every suspend waited for its snapshot
+// to reach durable storage. An asynchronous suspend returns while the upload
+// is still running, and if the node is drained before it finishes the
+// snapshot is lost (agent-substrate/substrate#4170).
+func assertSynchronousSuspends(t *testing.T, modes []ateapipb.DurabilityMode) {
+	t.Helper()
+	for i, m := range modes {
+		if m != ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
+			t.Errorf("suspend %d used %v, want DURABILITY_MODE_SYNCHRONOUS", i, m)
+		}
+	}
 }
 
 func TestCheckIdle_SuspendsOnCompletion(t *testing.T) {
@@ -202,6 +216,7 @@ func TestCheckIdle_SuspendsOnCompletion(t *testing.T) {
 	if !changed || len(h.mock.suspendedActors) != 1 {
 		t.Fatalf("finished task was not suspended: %+v", got.Status)
 	}
+	assertSynchronousSuspends(t, h.mock.suspendModes)
 	assertCondition(t, got, controller.ConditionAutoSuspended, "True", controller.ReasonCompletedSuspended)
 	for _, c := range got.Status.Conditions {
 		if c.Type == controller.ConditionAutoSuspended && !strings.Contains(c.Message, "code 7") {

@@ -23,6 +23,8 @@ spec:
 
 Tasks that set neither field behave exactly as before.
 
+An automatic suspend waits until the snapshot is in durable storage (`DURABILITY_MODE_SYNCHRONOUS`), as a drain suspend does. With an asynchronous suspend, the task shows as suspended as soon as the snapshot is on its node, while the upload continues in the background. If the node is drained before the upload finishes, the snapshot is lost and the task can't be resumed (agent-substrate/substrate#4170). `ax suspend` stays asynchronous, as upstream has it.
+
 ## What counts as idle
 
 Idleness is measured on traffic, by the runner, because the runner already sits in front of the task: with `spec.http.port` set, every request from the router that is not for the runner's own endpoints is forwarded to the task. The runner records when the last forwarded request finished and how many are open. A request that is still open, including a server-sent event stream or a WebSocket, keeps the task active for as long as it stays open. Calls to the guest services (`ax ssh`) count too.

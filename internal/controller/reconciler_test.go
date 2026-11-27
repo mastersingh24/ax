@@ -41,6 +41,7 @@ type mockControlServer struct {
 	createdActors     []string
 	resumedActors     []string
 	suspendedActors   []string
+	suspendModes      []ateapipb.DurabilityMode // one per SuspendActor call
 	suspendErr        error
 	deletedActors     []string
 	actorTemplates    map[string]bool
@@ -170,6 +171,7 @@ func (m *mockControlServer) SuspendActor(ctx context.Context, req *ateapipb.Susp
 		name = req.Actor.Name
 	}
 	m.suspendedActors = append(m.suspendedActors, name)
+	m.suspendModes = append(m.suspendModes, req.GetOptions().GetMode())
 	return &ateapipb.SuspendActorResponse{}, nil
 }
 

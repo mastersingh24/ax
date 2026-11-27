@@ -197,7 +197,12 @@ func (r *TaskReconciler) CheckIdle(ctx context.Context, task *v1alpha1.Task) (*v
 		return task, changed, nil
 	}
 	slog.Info("suspending task automatically", "task", key, "reason", d.reason, "idleSeconds", st.IdleSeconds, "exited", st.Exited)
-	if err := r.client.SuspendActor(ctx, atespace, name); err != nil {
+	// Wait for the snapshot to reach durable storage. An asynchronous suspend
+	// returns while the upload is still running on the node, and if the node
+	// is drained before it finishes, the snapshot is lost and the task cannot
+	// be resumed (agent-substrate/substrate#4170). Nobody waits on this pass,
+	// so the few extra seconds cost nothing.
+	if err := r.client.SuspendActorSynchronous(ctx, atespace, name); err != nil {
 		return task, changed, fmt.Errorf("suspending actor %s: %w", key, err)
 	}
 	r.forgetRunning(key)
