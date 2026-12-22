@@ -2,7 +2,7 @@
 
 This is a fork of [google/ax](https://github.com/google/ax) that runs ax on
 [Agent Substrate](https://github.com/agent-substrate/substrate)
-**v1.0.0** (`go.ate.dev/substrate`, `api/ateapi/v1`) for the
+**v1.1.0** (`go.ate.dev/substrate`, `api/ateapi/v1`) for the
 go-steer clusters (agent-substrate, shipmind-stage, shipmind-prod), which
 deploy it through go-steer/shipmind. google/ax doesn't take outside pull
 requests, so the changes live here and the asks go upstream as issues. Each
@@ -47,8 +47,21 @@ The fork also records an ax-owned status condition, `AutoSuspended`
 
 ## Patches
 
-As of the rebase onto upstream `241bc4d` (2026-11-06) and Substrate
-v1.0.0. Hashes change on every rebase; match patches by subject.
+As of the rebase onto upstream `241bc4d` (2026-11-06), updated to
+Substrate v1.1.0 (`go.ate.dev/substrate v1.1.0`). Hashes change on every
+rebase; match patches by subject.
+
+Substrate v1.1.0 compatibility notes:
+- WorkerPool NetworkPolicy (#4364): worker egress is limited to
+  `atenet-egress` (TCP 443/8443) and DNS (53). Plain-HTTP egress rules
+  (`http://<host>`) still tunnel from worker to `atenet-egress` on 443/8443,
+  and `atenet-egress` originates the upstream HTTP request.
+- `credential_uri` validation (#4210): egress policies reject uppercase
+  schemes, trailing `?`/`#`, `.`/`..` path segments, or URIs > 1024 chars;
+  all `ate-secret://k8s.io/...` URIs used by the fork and shipmind comply.
+- `UpdateActor` rolling-upgrade unknown tag 11 (#3735): `ax-server` never
+  calls `UpdateActor`, so it is unaffected during `ate-api-server` rolling
+  upgrades between v1.0.x and v1.1.0.
 
 | Patch | Commits | Upstream | Drop when |
 |---|---|---|---|
